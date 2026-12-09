@@ -2,7 +2,9 @@
 figshare, Zenodo, the Human Cell Atlas, Synapse, and plain URLs.
 
 `parse` turns what someone typed into a canonical key without touching the
-network, so the "already downloaded?" check can run first. `resolve` then asks
+network, so the "already downloaded?" check can run first. (The one exception
+is a DOI from a repository stew doesn't recognise by its prefix: parse asks
+doi.org where it points, which is a single small request.) `resolve` then asks
 the remote side what files there are."""
 
 from __future__ import annotations
@@ -27,7 +29,8 @@ RAW_KINDS = ("geo", "hca")  # sources that have both processed files and raw rea
 
 KINDS_HELP = ("a GEO accession (GSE…/GSM…), an SRA/ENA accession (SRP…, SRR…, PRJNA…, ERP…), "
               "an ArrayExpress/BioStudies accession (E-MTAB-…), cellxgene:<collection id>, "
-              "hca:<project id>, figshare:<id>, zenodo:<id>, a Synapse ID (syn…), or an http(s)/ftp URL")
+              "hca:<project id>, figshare:<id>, zenodo:<id>, a Synapse ID (syn…), a dataset DOI (10.…), "
+              "or an http(s)/ftp URL")
 
 
 class SourceError(ValueError):
@@ -79,12 +82,51 @@ _PATTERNS = (
     ("zenodo", re.compile(r"^(?:zenodo[:.]?|(?:https?://(?:dx\.)?doi\.org/)?10\.5281/zenodo\.)(\d+)$", re.I), str),
     ("figshare", re.compile(r"^(?:figshare[:.]?|(?:https?://(?:dx\.)?doi\.org/)?10\.6084/m9\.figshare\.)(\d+)(?:\.v\d+)?$",
                             re.I), str),
+    ("figshare", re.compile(r"^figshare[:.]?(c\.?\d+)$", re.I), lambda a: "c" + a.lower().lstrip("c.")),
     ("cellxgene", re.compile(rf"^cellxgene:({UUID})$", re.I), str.lower),
     ("hca", re.compile(rf"^hca:({UUID})$", re.I), str.lower),
     ("synapse", re.compile(r"^(?:synapse:)?(syn\d+(?:\.\d+)?)$", re.I), str.lower),
 )
 # synapse.org pages put the ID in the fragment (#!Synapse:syn123), which normalize_url drops.
 _SYNAPSE_URL = re.compile(r"^https?://(?:www\.)?synapse\.org/.*?\bSynapse:(syn\d+(?:\.\d+)?)\b", re.I)
+
+
+_DOI = re.compile(r"^(?:doi:\s*|https?://(?:dx\.)?doi\.org/)?(10\.\d{4,9}/\S+)$", re.I)
+# DOIs whose repository is known from the DOI itself (no network needed)
+_DOI_KNOWN = (
+    ("zenodo", re.compile(r"^10\.5281/zenodo\.(\d+)$", re.I), str),
+    # figshare and figshare+ (10.25452), articles and collections; .vN versions map to the item
+    ("figshare", re.compile(r"^10\.(?:6084/m9\.|25452/)figshare(?:\.plus)?\.(c\.\d+|\d+)(?:\.v\d+)?$", re.I),
+     lambda a: "c" + a[2:] if a.lower().startswith("c.") else a),
+)
+
+
+def doi_target(doi: str) -> str | None:
+    """Where a DOI points, from the doi.org handle API (no landing page is fetched)."""
+    try:
+        d = get_json(f"https://doi.org/api/handles/{urllib.parse.quote(doi, safe='/')}?type=URL")
+    except SourceError:
+        return None
+    for v in (d or {}).get("values") or []:
+        if v.get("type") == "URL":
+            return (v.get("data") or {}).get("value")
+    return None
+
+
+def _from_doi(doi: str, raw: bool) -> Source:
+    doi = urllib.parse.unquote(doi).rstrip(".")
+    for kind, pat, norm in _DOI_KNOWN:
+        m = pat.match(doi)
+        if m:
+            return _make(kind, norm(m.group(1)), raw)
+    target = doi_target(doi)
+    if not target:
+        raise SourceError(f"doi.org doesn't know DOI {doi} (or couldn't be reached)")
+    src = _from_url(normalize_url(target), raw)
+    if src.kind == "url":
+        raise SourceError(f"DOI {doi} points to {target}, a web page rather than a repository stew knows. "
+                          f"Give stew the repository accession or the file URLs instead.")
+    return src
 
 
 def normalize_url(url: str) -> str:
@@ -133,14 +175,18 @@ def _from_url(url: str, raw: bool) -> Source:
         nums = [s for s in segs[segs.index("articles") + 1:] if s.isdigit()]
         if nums:
             return _make("figshare", nums[0])
+    if host.endswith("figshare.com") and "collections" in segs:
+        nums = [s for s in segs[segs.index("collections") + 1:] if s.isdigit()]
+        if nums:
+            return _make("figshare", "c" + nums[0])
     if host == "cellxgene.cziscience.com" and len(segs) >= 2 and segs[0] == "collections":
         return _make("cellxgene", segs[1].lower())
     if host.endswith("humancellatlas.org") and "projects" in segs:
         i = segs.index("projects")
         if i + 1 < len(segs) and re.match(UUID, segs[i + 1], re.I):
             return _make("hca", segs[i + 1].lower(), raw)
-    if host in ("doi.org", "dx.doi.org"):
-        return parse(path.lstrip("/"), raw)
+    if host in ("doi.org", "dx.doi.org") and path.lstrip("/").startswith("10."):
+        return _from_doi(path.lstrip("/"), raw)
     if raw:
         raise SourceError("--raw only applies to GEO and HCA sources")
     return Source("url", f"url:{url}", url, url=url)
@@ -154,6 +200,9 @@ def parse(text: str, raw: bool = False) -> Source:
         m = pat.match(s)
         if m:
             return _make(kind, norm(m.group(1)), raw)
+    m = _DOI.match(s)
+    if m:
+        return _from_doi(m.group(1), raw)
     m = _SYNAPSE_URL.match(s)
     if m:
         return _make("synapse", m.group(1).lower(), raw)
@@ -552,14 +601,43 @@ def resolve_biostudies(src: Source) -> Remote:
 
 # --- figshare and Zenodo ------------------------------------------------------------------------
 
+def _figshare_files(article: dict) -> list[RemoteFile]:
+    return [RemoteFile(f["name"], f["download_url"], f.get("size"), f.get("computed_md5") or None)
+            for f in article.get("files") or [] if not f.get("is_link_only")]
+
+
+def resolve_figshare_collection(src: Source) -> Remote:
+    cid = src.accession[1:]
+    c = get_json(f"https://api.figshare.com/v2/collections/{cid}")
+    if not c:
+        raise SourceError(f"figshare has no public collection {cid}")
+    r = Remote(title=c.get("title"), study=c.get("doi") or f"figshare:{src.accession}")
+    page, articles = 1, []
+    while True:
+        batch = get_json(f"https://api.figshare.com/v2/collections/{cid}/articles?page_size=1000&page={page}") or []
+        articles += batch
+        if len(batch) < 1000:
+            break
+        page += 1
+    for a in articles:  # each article in its own folder: <id>-<title>/
+        d = get_json(f"https://api.figshare.com/v2/articles/{a['id']}") or {}
+        folder = f"{a['id']}-{util.slug(a.get('title') or '')[:40].strip('-')}".rstrip("-")
+        for f in _figshare_files(d):
+            f.name = f"{folder}/{f.name}"
+            r.files.append(f)
+    if not r.files:
+        r.note = f"figshare collection {cid} has no downloadable files."
+    return r
+
+
 def resolve_figshare(src: Source) -> Remote:
+    if src.accession.startswith("c"):
+        return resolve_figshare_collection(src)
     d = get_json(f"https://api.figshare.com/v2/articles/{src.accession}")
     if not d:
         raise SourceError(f"figshare has no public article {src.accession}")
     r = Remote(title=d.get("title"), study=d.get("doi") or f"figshare:{src.accession}")
-    for f in d.get("files") or []:
-        if not f.get("is_link_only"):
-            r.files.append(RemoteFile(f["name"], f["download_url"], f.get("size"), f.get("computed_md5") or None))
+    r.files += _figshare_files(d)
     if not r.files:
         r.note = f"figshare article {src.accession} has no downloadable files."
     return r

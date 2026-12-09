@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.9.0
+- `stew download` accepts dataset DOIs in any form: `10.5281/zenodo.123`, `doi:10.…` or
+  `https://doi.org/10.…`. Zenodo, figshare and figshare+ (`10.25452/figshare.plus.…`) DOIs
+  are recognised offline; any other DOI is looked up on doi.org and works when it leads to
+  a repository stew knows. A DOI that leads to a web page (e.g. a journal article) is
+  refused with an explanation, rather than saving the page as data.
+- figshare collections: `figshare:c123`, a collection DOI (`….figshare.c.123`) or a
+  `figshare.com/collections/…` URL downloads every item of the collection, each in its own
+  `<item id>-<title>/` folder, md5-checked.
+
 ## 0.8.0
 - `stew download syn…` downloads from Synapse: every file of a project or folder
   (subfolders kept), a single file, or the files of a dataset; `syn123.4` pins a

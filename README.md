@@ -133,6 +133,8 @@ stew download S-BIAD1759 --dry-run       # BioImage Archive: files in subfolders
 stew download cellxgene:6f6d381a-7701-4781-935c-db10d30de293 --files '*core*'
 stew download hca:74b6d569-3b11-42ef-b6b1-a0454522b4a0        # add --raw for FASTQs
 stew download figshare:5968960 --files metadata_droplet.csv
+stew download https://doi.org/10.25452/figshare.plus.25127657   # a DOI (figshare+ here)
+stew download figshare:c7174914 --dry-run   # a figshare collection: every item, one folder each
 stew download zenodo:5979761 --organ lung --tag tracking --background
 stew download zenodo:5979761 --missing    # add the record's files not yet in its folder
 stew download syn26223298 --dry-run      # a Synapse project or folder, with its subfolders
@@ -147,7 +149,8 @@ stew download https://ftp.example.org/data/run1/   # a folder listing: the whole
 | ArrayExpress/BioStudies/BioImage Archive `E-MTAB-…`, `S-BIAD…` | all the study's files, including those in subfolders (kept as subfolders), from the BioStudies file list; raw reads via their ENA accession |
 | CELLxGENE `cellxgene:<collection>` | one H5AD per dataset in the collection |
 | HCA `hca:<project>` | processed files (matrices, loom, h5ad); `--raw` for FASTQs; sha256-checked |
-| figshare, Zenodo | all files of the record, md5-checked |
+| figshare, Zenodo (`figshare:123`, `zenodo:123`, their URLs or DOIs) | all files of the record, md5-checked; a figshare collection (`figshare:c123`) gets each item in its own folder |
+| a DOI (`10.…`, `doi:10.…`, `https://doi.org/10.…`) | Zenodo, figshare and figshare+ DOIs directly; other DOIs are looked up on doi.org and must lead to one of these sources (a journal article's DOI is refused) |
 | Synapse `syn…` (`syn….N` for a version, or a synapse.org URL) | every file of a project or folder (subfolders kept), a file, or a dataset's files; md5-checked; needs a Synapse token (below) unless the data is open |
 | any URL | the one file; for a web server's folder listing ("Index of …"), every file below that folder, keeping its subfolders |
 

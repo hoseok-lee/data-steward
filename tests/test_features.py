@@ -544,3 +544,55 @@ def test_download_missing_refuses_uncatalogued_or_changed_files(lab, tmp_path, m
                               "modalities": []})
     assert stew(lab, "download", "zenodo:89", "--missing", "--yes") == 1
     assert "differ in size" in capsys.readouterr().err
+
+
+# --- DOIs ------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("text,key", [
+    ("https://doi.org/10.25452/figshare.plus.25127657", "figshare:25127657"),         # figshare+ article
+    ("10.25452/figshare.plus.25127657.v1", "figshare:25127657"),
+    ("https://doi.org/10.25452/figshare.plus.c.7174914", "figshare:c7174914"),        # figshare+ collection
+    ("10.6084/m9.figshare.c.5555555.v2", "figshare:c5555555"),
+    ("doi:10.5281/zenodo.14711407", "zenodo:14711407"),
+    ("DOI: 10.5281/zenodo.14711407", "zenodo:14711407"),
+    ("https://dx.doi.org/10.5281%2Fzenodo.123", "zenodo:123"),
+    ("figshare:c7174914", "figshare:c7174914"), ("figshare:c.7174914", "figshare:c7174914"),
+    ("https://plus.figshare.com/collections/Mapping_bone_marrow/7174914", "figshare:c7174914"),
+    ("https://plus.figshare.com/articles/dataset/Processed_CODEX/25127657", "figshare:25127657"),
+])
+def test_parse_dois_offline(text, key, monkeypatch):
+    monkeypatch.setattr(sources, "doi_target", lambda doi: pytest.fail(f"network lookup for {doi}"))
+    assert sources.parse(text).key == key
+
+
+def test_other_dois_follow_doi_org(monkeypatch):
+    targets = {"10.1234/abc": "https://zenodo.org/records/77",
+               "10.5061/dryad.xyz": "https://datadryad.org/stash/dataset/doi:10.5061/dryad.xyz"}
+    monkeypatch.setattr(sources, "doi_target", targets.get)
+    assert sources.parse("https://doi.org/10.1234/abc").key == "zenodo:77"
+    assert sources.parse("10.1234/abc").key == "zenodo:77"
+    with pytest.raises(sources.SourceError, match="web page"):   # never saves a landing page as "the data"
+        sources.parse("10.5061/dryad.xyz")
+    with pytest.raises(sources.SourceError, match="doesn't know"):
+        sources.parse("10.9999/missing")
+
+
+def test_figshare_collection_downloads_each_item_in_its_folder(monkeypatch):
+    api = {
+        "/collections/7/articles": [{"id": 11, "title": "CODEX Images"}, {"id": 12, "title": "Seurat objects"}],
+        "/collections/7": {"title": "Bone marrow atlas", "doi": "10.25452/figshare.plus.c.7"},
+        "/articles/11": {"files": [{"name": "H1.qptiff", "size": 5, "download_url": "https://x/1", "computed_md5": "a"}]},
+        "/articles/12": {"files": [{"name": "atlas.rds", "size": 2, "download_url": "https://x/2", "computed_md5": "b"},
+                                   {"name": "web", "is_link_only": True, "download_url": "https://x/3"}]},
+    }
+
+    def fake_json(url):
+        path = url.split("/v2", 1)[1].split("?", 1)[0]
+        return api[path]
+
+    monkeypatch.setattr(sources, "get_json", fake_json)
+    r = sources.resolve(sources.parse("figshare:c7"))
+    assert r.title == "Bone marrow atlas" and r.study == "10.25452/figshare.plus.c.7"
+    assert [(f.name, f.size, f.md5) for f in r.files] == [
+        ("11-codex-images/H1.qptiff", 5, "a"), ("12-seurat-objects/atlas.rds", 2, "b")]
+    assert sources.parse("figshare:c7").folder == "c7"

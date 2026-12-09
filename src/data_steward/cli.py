@@ -192,6 +192,9 @@ SOURCE can be:
   CELLxGENE collection      cellxgene:<id> or its cellxgene.cziscience.com URL
   Human Cell Atlas project  hca:<id> or its data.humancellatlas.org URL (--raw for FASTQs)
   figshare / Zenodo         figshare:123, zenodo:123, their DOIs or URLs
+                            (figshare+ too; a figshare collection is figshare:c123)
+  a dataset DOI             10.5281/…, doi:10.…, https://doi.org/10.… — any DOI that
+                            leads to one of the repositories above
   Synapse                   syn123 (a project, folder, file or dataset; syn123.4 for a version)
                             or its synapse.org URL; needs a Synapse token unless the data is open
   anything else             an http(s)/ftp URL; a folder listing URL downloads the folder
